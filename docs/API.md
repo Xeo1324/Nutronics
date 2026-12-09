@@ -14,6 +14,7 @@ Base URL: `http://localhost:4000/api`. JSON requests use `Content-Type: applicat
   - `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`: Enable the authoritative user directory. Admin user lists refresh from `public.users`; removed accounts with no linked local records are removed from the cache, while accounts with linked records are deactivated so history is preserved.
   - `SUPABASE_USER_SYNC_INTERVAL_MS`: User-directory refresh interval (default 5000 ms, minimum 2000 ms, maximum 60000 ms).
   - Before enabling account deletion on an existing Supabase project, apply [`server/migrations/20261209_supabase_user_delete_retention.sql`](../server/migrations/20261209_supabase_user_delete_retention.sql) once. It preserves notification history without a user link and revokes refresh tokens on account deletion.
+- To prevent direct unauthenticated or client-side PostgREST manipulation of Supabase tables, apply [`server/migrations/20261209_supabase_enable_rls.sql`](../server/migrations/20261209_supabase_enable_rls.sql) once in the Supabase SQL Editor. It enables RLS on all `public` tables and restricts access to `service_role` (used exclusively by the Express API).
 
 ## Authentication
 

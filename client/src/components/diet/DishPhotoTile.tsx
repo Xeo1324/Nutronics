@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Utensils } from "lucide-react";
+import { resolveAssetUrl } from "../../api";
 
 const TINTS = ["tint-peach", "tint-mint", "tint-blue", "tint-sand"] as const;
 
@@ -24,14 +25,19 @@ export function DishPhotoTile({
   size?: "sm" | "md" | "lg" | "grid";
   className?: string;
 }) {
+  const resolvedUrl = resolveAssetUrl(imageUrl);
   const [failed, setFailed] = useState(false);
   const tintClass = getDishTintClass(seed);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedUrl]);
+
   return (
     <span className={`diet-photo-tile diet-photo-${size} ${tintClass} ${className}`.trim()}>
-      {imageUrl && !failed ? (
+      {resolvedUrl && !failed ? (
         <img
-          src={imageUrl}
+          src={resolvedUrl}
           alt={alt}
           loading="lazy"
           decoding="async"

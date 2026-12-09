@@ -36,6 +36,7 @@ import { deriveDishTags, DISH_TAG_THRESHOLDS, type DishTagKey } from './config/d
 import { deleteRecordObject, downloadRecordObject } from './services/recordStorageService.js';
 import { escapeCsvCell } from './utils/csv.js';
 import { chatRepository } from './db/repositories/chatRepository.js';
+import { ensureReferenceDataSeeded } from './db/importIfctFoods.js';
 import { syncUsersFromSupabase } from './services/supabaseUserSync.js';
 
 fs.mkdirSync(config.uploadsPath, { recursive: true });
@@ -676,6 +677,11 @@ app.use(errorHandler);
 export const app = createApp();
 
 if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+  try {
+    ensureReferenceDataSeeded();
+  } catch (err) {
+    console.error('[db] Failed to seed reference datasets on startup:', err);
+  }
   let userSyncRunning = false;
   let lastUserSyncWarningAt = 0;
   const syncSupabaseUsers = async (source: 'startup' | 'refresh') => {

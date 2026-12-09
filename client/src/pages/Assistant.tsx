@@ -239,6 +239,7 @@ export function Assistant({
   const prefersReduced = useReducedMotion();
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [composerHint, setComposerHint] = useState<string | null>(null);
+  const [voiceStopSignal, setVoiceStopSignal] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -254,6 +255,8 @@ export function Assistant({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
+  const voiceTimeoutRef = useRef<number | null>(null);
+  const voiceReceivedResultRef = useRef(false);
   const voiceBaseQuestionRef = useRef<string>("");
   const userLang = data?.user?.settings?.language;
   const firstName =
@@ -575,6 +578,7 @@ export function Assistant({
 
   const handleStartVoice = () => {
     voiceBaseQuestionRef.current = question;
+    voiceReceivedResultRef.current = false;
     setComposerHint("Listening… speak your question or slide left to cancel.");
 
     const win = window as unknown as {
@@ -583,7 +587,8 @@ export function Assistant({
         interimResults: boolean;
         lang: string;
         onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-        onerror: (() => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
         start: () => void;
         stop: () => void;
         abort: () => void;
@@ -593,7 +598,8 @@ export function Assistant({
         interimResults: boolean;
         lang: string;
         onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-        onerror: (() => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
         start: () => void;
         stop: () => void;
         abort: () => void;
@@ -602,12 +608,14 @@ export function Assistant({
 
     const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechCtor) {
+      setComposerHint("Voice input is not supported in this browser. Please type your question.");
+      setVoiceStopSignal((value) => value + 1);
       return;
     }
 
     try {
       const rec = new SpeechCtor();
-      rec.continuous = true;
+      rec.continuous = false;
       rec.interimResults = true;
       rec.lang = userLang === "hi" ? "hi-IN" : userLang === "kn" ? "kn-IN" : "en-IN";
       rec.onresult = (ev) => {
@@ -617,20 +625,55 @@ export function Assistant({
           .replace(/\s+/g, " ")
           .trim();
         if (!spoken) return;
+        voiceReceivedResultRef.current = true;
         const base = voiceBaseQuestionRef.current.trim();
         setQuestion(base ? `${base} ${spoken}` : spoken);
       };
-      rec.onerror = () => {
+      rec.onerror = (event) => {
+        if (recognitionRef.current !== rec) return;
         recognitionRef.current = null;
+        const message =
+          event.error === "not-allowed" || event.error === "service-not-allowed"
+            ? "Microphone or speech recognition permission was denied. Allow it in your browser settings, then try again."
+            : event.error === "network"
+              ? "Speech recognition could not reach the browser’s speech service. Check your connection or type below."
+              : "Speech recognition stopped unexpectedly. Please try again or type below.";
+        setComposerHint(message);
+        setVoiceStopSignal((value) => value + 1);
       };
-      rec.start();
+      rec.onend = () => {
+        if (recognitionRef.current !== rec) return;
+        recognitionRef.current = null;
+        setComposerHint(
+          voiceReceivedResultRef.current
+            ? "Voice input captured. Review your question, then send it."
+            : "No speech was detected. Tap the mic to try again or type below."
+        );
+        setVoiceStopSignal((value) => value + 1);
+      };
       recognitionRef.current = rec;
+      if (voiceTimeoutRef.current !== null) window.clearTimeout(voiceTimeoutRef.current);
+      voiceTimeoutRef.current = window.setTimeout(() => {
+        const active = recognitionRef.current;
+        if (!active) return;
+        recognitionRef.current = null;
+        try { active.abort(); } catch {}
+        setComposerHint("Voice input stopped after 30 seconds. Tap the mic to try again or type below.");
+        setVoiceStopSignal((value) => value + 1);
+      }, 30_000);
+      rec.start();
     } catch {
       recognitionRef.current = null;
+      setComposerHint("Voice input could not start. Please check your browser permissions or type below.");
+      setVoiceStopSignal((value) => value + 1);
     }
   };
 
   const handleStopVoice = ({ reason }: { reason: VoicePillStopReason; duration: number }) => {
+    if (voiceTimeoutRef.current !== null) {
+      window.clearTimeout(voiceTimeoutRef.current);
+      voiceTimeoutRef.current = null;
+    }
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
@@ -1359,6 +1402,7 @@ export function Assistant({
                     iconColor="var(--nx-ink-muted)"
                     reactive={canCaptureMic ? "mic" : "simulated"}
                     disabled={submitting || consent.isBlocked}
+                    stopSignal={voiceStopSignal}
                     ariaLabel="Speak your question"
                     title="Speak"
                     onStart={handleStartVoice}

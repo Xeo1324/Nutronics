@@ -64,7 +64,8 @@ export type VoicePillStopReason =
   | "blur"
   | "disabled"
   | "unmount"
-  | "mic-denied";
+  | "mic-denied"
+  | "external";
 
 export interface VoicePillProps {
   accentColor?: string;
@@ -87,6 +88,7 @@ export interface VoicePillProps {
   holdAfter?: number;
   reactive?: "simulated" | "mic";
   disabled?: boolean;
+  stopSignal?: number;
   ariaLabel?: string;
   title?: string;
   onStart?: (detail: { source: "simulated" | "mic" }) => void;
@@ -222,6 +224,7 @@ export function VoicePill({
   holdAfter = 300,
   reactive = "simulated",
   disabled = false,
+  stopSignal = 0,
   ariaLabel = "Speak your question",
   title = "Speak",
   onStart,
@@ -451,6 +454,11 @@ export function VoicePill({
     if (disabled) end("disabled");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disabled]);
+
+  useEffect(() => {
+    if (stopSignal > 0) end("external");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stopSignal]);
 
   useEffect(() => {
     const s = st.current;

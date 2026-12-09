@@ -8,6 +8,7 @@ import { DISCLAIMER } from "../services/aiEngine.js";
 import type { LLMProvider } from "../services/llm/types.js";
 import { computeAssistantTags, type AssistantMessage, type TrustLabel } from "../services/assistant/types.js";
 import { buildFollowUpSuggestions } from "../services/assistant/suggestions.js";
+import { canCallExternalProvider } from "../services/assistant/gates.js";
 
 const askSchema = z
   .object({
@@ -33,6 +34,12 @@ const askSchema = z
     }
   });
 
+const transcribeSchema = z.object({
+  audioBase64: z.string().min(80).max(900_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+  mimeType: z.enum(["audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav"]),
+  language: z.enum(["en", "hi", "kn"]).default("en"),
+}).strict();
+
 export interface AssistantRouterOptions {
   provider?: LLMProvider;
   rateLimitMax?: number;
@@ -50,6 +57,7 @@ export function createAssistantRouter(options: AssistantRouterOptions = {}): Rou
   // In-memory rate limiting per user ID
   const rateLimitBuckets = new Map<string, number[]>();
   const emergencyRateLimitBuckets = new Map<string, number[]>();
+  const voiceRateLimitBuckets = new Map<string, number[]>();
 
   function isRateLimited(userId: string): boolean {
     const now = Date.now();
@@ -78,6 +86,49 @@ export function createAssistantRouter(options: AssistantRouterOptions = {}): Rou
     emergencyRateLimitBuckets.set(userId, timestamps);
     return false;
   }
+
+  function isVoiceRateLimited(userId: string): boolean {
+    const now = Date.now();
+    const windowStart = now - windowMs;
+    const timestamps = (voiceRateLimitBuckets.get(userId) || []).filter((time) => time > windowStart);
+    if (timestamps.length >= 5) {
+      voiceRateLimitBuckets.set(userId, timestamps);
+      return true;
+    }
+    timestamps.push(now);
+    voiceRateLimitBuckets.set(userId, timestamps);
+    return false;
+  }
+
+  router.post("/transcribe", async (req: Request, res: Response) => {
+    if (req.user?.role !== "PATIENT") {
+      return res.status(403).json({ error: "Voice transcription is available to patient accounts only." });
+    }
+    const parsed = transcribeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid audio payload." });
+    }
+    if (!canCallExternalProvider(req.user.id)) {
+      return res.status(403).json({ error: "Current AI consent and verified provider terms are required." });
+    }
+    if (!options.provider?.transcribeAudio) {
+      return res.status(503).json({ error: "Voice transcription is not configured on the server." });
+    }
+    if (isVoiceRateLimited(req.user.id)) {
+      return res.status(429).json({ error: "Voice transcription limit reached. Please wait and try again." });
+    }
+
+    try {
+      const { audioBase64, mimeType, language } = parsed.data;
+      const transcript = await options.provider.transcribeAudio(audioBase64, mimeType, language);
+      return res.json({ transcript });
+    } catch (error) {
+      console.warn("[Assistant] Voice transcription failed", {
+        name: error instanceof Error ? error.name : "Error",
+      });
+      return res.status(502).json({ error: "Voice transcription failed. Please try again or type your question." });
+    }
+  });
 
   router.post("/ask", async (req: Request, res: Response) => {
     const wantsStream =

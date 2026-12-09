@@ -53,6 +53,8 @@ interface InternalState {
   env: number;
   t0: number;
   audio: MicAudioState | null;
+  recorder: MediaRecorder | null;
+  recordingChunks: Blob[];
 }
 
 export type VoicePillStopReason =
@@ -89,10 +91,12 @@ export interface VoicePillProps {
   reactive?: "simulated" | "mic";
   disabled?: boolean;
   stopSignal?: number;
+  recordAudio?: boolean;
   ariaLabel?: string;
   title?: string;
-  onStart?: (detail: { source: "simulated" | "mic" }) => void;
+  onStart?: (detail: { source: "simulated" | "mic" }) => boolean | void;
   onStop?: (detail: { reason: VoicePillStopReason; duration: number }) => void;
+  onRecordingComplete?: (recording: Blob) => void;
   className?: string;
 }
 
@@ -170,7 +174,11 @@ function clock(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-async function openMic(s: InternalState): Promise<void> {
+async function openMic(
+  s: InternalState,
+  recordAudio: boolean,
+  onRecordingComplete?: (recording: Blob) => void
+): Promise<void> {
   const Ctx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -190,9 +198,38 @@ async function openMic(s: InternalState): Promise<void> {
   a.analyser.smoothingTimeConstant = 0;
   a.src.connect(a.analyser);
   a.buf = new Uint8Array(new ArrayBuffer(a.analyser.frequencyBinCount));
+
+  if (recordAudio) {
+    if (typeof MediaRecorder === "undefined") throw new Error("recording unsupported");
+    const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+    const mimeType = preferredTypes.find((type) => MediaRecorder.isTypeSupported(type));
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    s.recordingChunks = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) s.recordingChunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      const recording = new Blob(s.recordingChunks, { type: recorder.mimeType || "audio/webm" });
+      s.recordingChunks = [];
+      s.recorder = null;
+      onRecordingComplete?.(recording);
+    };
+    s.recorder = recorder;
+    recorder.start(250);
+  }
 }
 
-function closeMic(s: InternalState): void {
+function closeMic(s: InternalState, keepRecording: boolean): void {
+  const recorder = s.recorder;
+  if (recorder && recorder.state !== "inactive") {
+    if (!keepRecording) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      s.recordingChunks = [];
+      s.recorder = null;
+    }
+    try { recorder.stop(); } catch {}
+  }
   const a = s.audio;
   if (!a?.stream) return;
   a.stream.getTracks().forEach((t) => t.stop());
@@ -225,10 +262,12 @@ export function VoicePill({
   reactive = "simulated",
   disabled = false,
   stopSignal = 0,
+  recordAudio = false,
   ariaLabel = "Speak your question",
   title = "Speak",
   onStart,
   onStop,
+  onRecordingComplete,
   className = "",
 }: VoicePillProps) {
   const [listening, setListening] = useState(false);
@@ -254,6 +293,8 @@ export function VoicePill({
     env: 0,
     t0: 0,
     audio: null,
+    recorder: null,
+    recordingChunks: [],
   });
 
   const cfg = useRef({
@@ -271,6 +312,8 @@ export function VoicePill({
     accentColor,
     onStart,
     onStop,
+    recordAudio,
+    onRecordingComplete,
   });
   cfg.current = {
     attack,
@@ -287,6 +330,8 @@ export function VoicePill({
     accentColor,
     onStart,
     onStop,
+    recordAudio,
+    onRecordingComplete,
   };
 
   const frame = (now: number) => {
@@ -319,6 +364,8 @@ export function VoicePill({
     const s = st.current;
     const c = cfg.current;
     if (s.listening || disabled) return;
+    const allowed = c.onStart?.({ source: c.reactive });
+    if (allowed === false) return;
     s.listening = true;
     s.hist = [];
     s.tick = 0;
@@ -331,9 +378,8 @@ export function VoicePill({
     setListening(true);
     setInput(kind);
     if (!s.raf) s.raf = requestAnimationFrame(frame);
-    c.onStart?.({ source: c.reactive });
     if (c.reactive === "mic") {
-      openMic(s).catch(() => end("mic-denied"));
+      openMic(s, c.recordAudio, c.onRecordingComplete).catch(() => end("mic-denied"));
     }
   };
 
@@ -342,7 +388,7 @@ export function VoicePill({
     const c = cfg.current;
     if (!s.listening) return;
     s.listening = false;
-    closeMic(s);
+    closeMic(s, reason !== "cancel" && reason !== "unmount" && reason !== "disabled");
     setListening(false);
     setInput(reason === "key" || reason === "escape" ? "key" : "pointer");
     c.onStop?.({ reason, duration: Math.round(performance.now() - s.startedAt) });
@@ -390,7 +436,7 @@ export function VoicePill({
     } catch {}
     setPressed(true);
     s.ownPress = !s.listening;
-    if (!s.listening) begin("pointer");
+    if (!s.listening && !cfg.current.recordAudio) begin("pointer");
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -405,7 +451,12 @@ export function VoicePill({
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
     } catch {}
-    if (!s.listening) return;
+    if (!s.listening) {
+      const shouldStart = s.ownPress && c.recordAudio && e.type === "pointerup";
+      s.ownPress = false;
+      if (shouldStart) begin("pointer");
+      return;
+    }
     const held = performance.now() - s.downAt;
     const isHold = c.mode === "hold" || (c.mode === "auto" && held >= c.holdAfter);
     if (s.ownPress) {

@@ -254,9 +254,7 @@ export function Assistant({
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
-  const recognitionRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const voiceTimeoutRef = useRef<number | null>(null);
-  const voiceReceivedResultRef = useRef(false);
   const voiceBaseQuestionRef = useRef<string>("");
   const userLang = data?.user?.settings?.language;
   const firstName =
@@ -577,95 +575,63 @@ export function Assistant({
   const remainingChars = 2000 - question.length;
 
   const handleStartVoice = () => {
+    if (!consent.isGranted) {
+      setComposerHint("Grant current AI consent before using voice transcription.");
+      return false;
+    }
+    const disclosure = window.confirm(
+      "Your voice recording will be sent to Nutronics and Google Gemini only to transcribe it into editable text. The recording is not saved. Continue?"
+    );
+    if (!disclosure) return false;
+
     voiceBaseQuestionRef.current = question;
-    voiceReceivedResultRef.current = false;
-    setComposerHint("Listening… speak your question or slide left to cancel.");
-
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-        onerror: ((ev: { error?: string }) => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-        abort: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-        onerror: ((ev: { error?: string }) => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-        abort: () => void;
-      };
-    };
-
-    const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechCtor) {
-      setComposerHint("Voice input is not supported in this browser. Please type your question.");
+    setComposerHint("Recording… speak your question, then tap the mic to transcribe it.");
+    if (voiceTimeoutRef.current !== null) window.clearTimeout(voiceTimeoutRef.current);
+    voiceTimeoutRef.current = window.setTimeout(() => {
+      setComposerHint("Recording stopped at 30 seconds. Transcribing your voice now…");
       setVoiceStopSignal((value) => value + 1);
+    }, 30_000);
+    return true;
+  };
+
+  const handleVoiceRecording = async (recording: Blob) => {
+    if (voiceTimeoutRef.current !== null) {
+      window.clearTimeout(voiceTimeoutRef.current);
+      voiceTimeoutRef.current = null;
+    }
+    if (recording.size < 100) {
+      setComposerHint("No audio was captured. Check your microphone and try again.");
+      return;
+    }
+    if (recording.size > 675_000) {
+      setComposerHint("That recording is too large. Try a shorter voice question.");
       return;
     }
 
+    setComposerHint("Transcribing your voice…");
     try {
-      const rec = new SpeechCtor();
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.lang = userLang === "hi" ? "hi-IN" : userLang === "kn" ? "kn-IN" : "en-IN";
-      rec.onresult = (ev) => {
-        const spoken = Array.from(ev.results)
-          .map((r) => r[0]?.transcript || "")
-          .join(" ")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!spoken) return;
-        voiceReceivedResultRef.current = true;
-        const base = voiceBaseQuestionRef.current.trim();
-        setQuestion(base ? `${base} ${spoken}` : spoken);
-      };
-      rec.onerror = (event) => {
-        if (recognitionRef.current !== rec) return;
-        recognitionRef.current = null;
-        const message =
-          event.error === "not-allowed" || event.error === "service-not-allowed"
-            ? "Microphone or speech recognition permission was denied. Allow it in your browser settings, then try again."
-            : event.error === "network"
-              ? "Speech recognition could not reach the browser’s speech service. Check your connection or type below."
-              : "Speech recognition stopped unexpectedly. Please try again or type below.";
-        setComposerHint(message);
-        setVoiceStopSignal((value) => value + 1);
-      };
-      rec.onend = () => {
-        if (recognitionRef.current !== rec) return;
-        recognitionRef.current = null;
-        setComposerHint(
-          voiceReceivedResultRef.current
-            ? "Voice input captured. Review your question, then send it."
-            : "No speech was detected. Tap the mic to try again or type below."
-        );
-        setVoiceStopSignal((value) => value + 1);
-      };
-      recognitionRef.current = rec;
-      if (voiceTimeoutRef.current !== null) window.clearTimeout(voiceTimeoutRef.current);
-      voiceTimeoutRef.current = window.setTimeout(() => {
-        const active = recognitionRef.current;
-        if (!active) return;
-        recognitionRef.current = null;
-        try { active.abort(); } catch {}
-        setComposerHint("Voice input stopped after 30 seconds. Tap the mic to try again or type below.");
-        setVoiceStopSignal((value) => value + 1);
-      }, 30_000);
-      rec.start();
-    } catch {
-      recognitionRef.current = null;
-      setComposerHint("Voice input could not start. Please check your browser permissions or type below.");
-      setVoiceStopSignal((value) => value + 1);
+      const bytes = new Uint8Array(await recording.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const mimeType = (recording.type || "audio/webm").split(";")[0];
+      const result = await api<{ transcript: string }>("/patient/assistant/transcribe", {
+        method: "POST",
+        body: JSON.stringify({
+          audioBase64: window.btoa(binary),
+          mimeType,
+          language: userLang === "hi" || userLang === "kn" ? userLang : "en",
+        }),
+      });
+      const transcript = result.transcript?.trim();
+      if (!transcript) throw new Error("No speech could be transcribed.");
+      const base = voiceBaseQuestionRef.current.trim();
+      setQuestion(base ? `${base} ${transcript}` : transcript);
+      setComposerHint("Voice transcribed. Review your question, then send it.");
+      inputRef.current?.focus();
+    } catch (error) {
+      setComposerHint(error instanceof Error ? error.message : "Voice transcription failed. Please type below.");
     }
   };
 
@@ -674,15 +640,6 @@ export function Assistant({
       window.clearTimeout(voiceTimeoutRef.current);
       voiceTimeoutRef.current = null;
     }
-    const rec = recognitionRef.current;
-    recognitionRef.current = null;
-    if (rec) {
-      try {
-        if (reason === "cancel") rec.abort();
-        else rec.stop();
-      } catch {}
-    }
-
     if (reason === "cancel") {
       setQuestion(voiceBaseQuestionRef.current);
       setComposerHint("Voice input cancelled.");
@@ -699,7 +656,9 @@ export function Assistant({
   };
 
   const canCaptureMic =
-    typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function";
+    typeof navigator !== "undefined" &&
+    typeof navigator.mediaDevices?.getUserMedia === "function" &&
+    typeof MediaRecorder !== "undefined";
 
   return (
     <>
@@ -1401,12 +1360,14 @@ export function Assistant({
                     accentColor="#F8F1E7"
                     iconColor="var(--nx-ink-muted)"
                     reactive={canCaptureMic ? "mic" : "simulated"}
-                    disabled={submitting || consent.isBlocked}
+                    disabled={submitting || consent.isBlocked || !consent.isGranted || !canCaptureMic}
                     stopSignal={voiceStopSignal}
+                    recordAudio
                     ariaLabel="Speak your question"
                     title="Speak"
                     onStart={handleStartVoice}
                     onStop={handleStopVoice}
+                    onRecordingComplete={handleVoiceRecording}
                   />
                 </>
               }

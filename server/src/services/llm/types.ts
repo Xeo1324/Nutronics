@@ -73,6 +73,11 @@ export interface LLMRequestOptions {
 
 export interface LLMProvider {
   readonly providerName: string;
+  transcribeAudio?(
+    audioBase64: string,
+    mimeType: string,
+    language?: string
+  ): Promise<string>;
   generateResponse(
     messages: LLMMessage[],
     options?: LLMRequestOptions

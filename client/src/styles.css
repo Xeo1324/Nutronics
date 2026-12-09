@@ -2217,8 +2217,16 @@ ol.crumb {
 
 .diet-photo-grid {
   width: 100%;
-  height: 78px;
+  aspect-ratio: 1 / 1;
   border-radius: 10px;
+}
+
+.diet-photo-grid img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .diet-photo-plate {
